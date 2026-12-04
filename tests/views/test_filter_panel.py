@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 from app.models.filter_state import FilterState
 from app.views.filter_panel import FilterButton, FilterPanel, TagChip
@@ -110,6 +121,29 @@ class TestFilterPanel:
         assert state.tag_match_mode == "or"
         assert state.include_no_tags is False
         assert state.has_active_filters() is False
+
+    def test_the_two_groups_stand_in_step(self, qtbot: Any, panel: FilterPanel) -> None:
+        """Shown, the Mod Source and Mod Type groups share one heading
+        line and one row rhythm, though one has more rows than the other"""
+        panel.resize(420, 420)
+        panel.show()
+        qtbot.waitUntil(panel.isVisible)
+        QApplication.processEvents()
+
+        headers = {label.text(): label for label in panel.findChildren(QLabel)}
+        sources = list(panel._source_checkboxes.values())
+        types = list(panel._type_radios.values())
+        gaps = [
+            [later.y() - earlier.y() for earlier, later in pairwise(rows)]
+            for rows in (sources, types)
+        ]
+
+        assert abs(headers["Mod Type"].y() - headers["Mod Source"].y()) <= 1
+        assert abs(types[0].y() - sources[0].y()) <= 1
+        for column in gaps:
+            assert max(column) - min(column) <= 1
+        # Neither column is spread to the other's height: the two rhythms stay within a few pixels
+        assert abs(sum(gaps[0]) / len(gaps[0]) - sum(gaps[1]) / len(gaps[1])) <= 5
 
     def test_source_checkbox_unchecked_updates_state(self, panel: FilterPanel) -> None:
         """Unchecking a source checkbox excludes it from the filter state."""
@@ -286,3 +320,77 @@ class TestFilterButton:
     def test_filter_panel_attribute(self, button: FilterButton) -> None:
         """FilterButton exposes its filter panel as an attribute."""
         assert isinstance(button.filter_panel, FilterPanel)
+
+
+class TestLinkLabels:
+    """The Select All, None and Clear All labels act as links, and say so
+    under the mouse."""
+
+    @pytest.fixture
+    def panel(self, qtbot: Any) -> FilterPanel:
+        popup = FilterPanel()
+        qtbot.addWidget(popup)
+        return popup
+
+    def test_a_link_is_underlined_while_the_mouse_rests_on_it(
+        self, panel: FilterPanel
+    ) -> None:
+        label = panel._select_all_label
+        assert "underline" not in label.styleSheet()
+        assert label.cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+        point = QPointF(2, 2)
+        QApplication.sendEvent(
+            label, QEnterEvent(point, point, QPointF(label.mapToGlobal(QPoint(2, 2))))
+        )
+        assert "underline" in label.styleSheet()
+
+        QApplication.sendEvent(label, QEvent(QEvent.Type.Leave))
+        assert "underline" not in label.styleSheet()
+
+    def test_a_press_on_a_link_still_runs_it(self, panel: FilterPanel) -> None:
+        panel.set_available_tags(["Favorites"])
+        assert not panel._tag_chips["Favorites"].active
+
+        QTest.mouseClick(panel._select_all_label, Qt.MouseButton.LeftButton)
+        assert panel._tag_chips["Favorites"].active
+
+        QTest.mouseClick(panel._select_none_label, Qt.MouseButton.LeftButton)
+        assert not panel._tag_chips["Favorites"].active
+
+
+class TestThePopupStaysInsideItsWindow:
+    @pytest.mark.parametrize("height", [420, 260], ids=["room-to-rise", "short-window"])
+    def test_from_the_window_s_bottom_corner_the_panel_stays_inside(
+        self, qtbot: Any, height: int
+    ) -> None:
+        """The popup is kept inside the window its button sits in: opened
+        from the bottom corner it comes in from the right edge and rises
+        above the button; in a window shorter than itself it takes the
+        window's height rather than spilling past its edge."""
+        window = QWidget()
+        layout = QVBoxLayout(window)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.addStretch()
+        button = FilterButton()
+        row.addWidget(button)
+        layout.addLayout(row)
+        qtbot.addWidget(window)
+        window.resize(600, height)
+        window.show()
+        button.resize(32, 32)
+        panel = button.filter_panel
+        # Taller than the short window, no taller than the roomy one: each case has work to do
+        assert 260 < panel.sizeHint().height() <= 420
+
+        button._show_panel()
+        qtbot.waitUntil(lambda: panel.isVisible())
+
+        # Frames are compared with frames: the popup's own frame offset belongs to the platform
+        assert window.frameGeometry().contains(panel.frameGeometry())
+        assert panel.height() == min(height, panel.sizeHint().height())
+        # Started above the button wherever the window has the room for that
+        if height >= panel.sizeHint().height():
+            assert panel.frameGeometry().top() < button.mapToGlobal(QPoint(0, 0)).y()
+        panel.hide()

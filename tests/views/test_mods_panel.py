@@ -19,6 +19,7 @@ from app.models.metadata.metadata_structure import (
 )
 from app.models.settings import Settings
 from app.utils.app_info import AppInfo
+from app.utils.constants import CLASSIC_PROFILE, MODERN_PROFILE
 from app.utils.custom_list_widget_item import CustomListWidgetItem
 from app.utils.custom_list_widget_item_metadata import CustomListWidgetItemMetadata
 from app.views.mods_panel import (
@@ -588,6 +589,164 @@ def _make_item_inner(
     return widget
 
 
+PICKED = "#c0392b"
+CATEGORY = "#3b82f6"
+
+
+def _settings_of_a_row(**fields: Any) -> MagicMock:
+    """A row's settings with the marks left as the dialog saves them:
+    text colored, Both marks, the profile and the switch as given."""
+    settings = MagicMock(spec=Settings)
+    settings.color_background_instead_of_text_toggle = False
+    settings.sorting_method = "both"
+    settings.colored_symbols = False
+    settings.modern_ui_classic_color_visibility = False
+    settings.mod_type_filter = False
+    settings.mod_list_startup_impact = False
+    settings.show_save_comparison_indicators = False
+    settings.mod_list_updated_indicator = False
+    settings.mod_list_updated_threshold_days = 0
+    settings.external_use_this_instead_metadata_source = "None"
+    settings.aux_db_path = str(AppInfo().databases_folder / "aux_metadata.db")
+    for name, value in fields.items():
+        setattr(settings, name, value)
+    return settings
+
+
+def _item_with_a_picked_color() -> CustomListWidgetItem:
+    """A mod whose color the user picked, after the Modern UI painted its
+    row in its category's color and kept that beside the picked one."""
+    item = _make_item_for_repolish({"errors": "", "warnings": "", "soft": False})
+    data = item.data(Qt.ItemDataRole.UserRole)
+    data.mod_color = QColor(PICKED)
+    data.mod_color_hand_picked = True
+    data.mod_color_plain = QColor(CATEGORY)
+    data.mod_color_row = QColor(CATEGORY)
+    return item
+
+
+class TestTheColorOfARow:
+    def test_the_classic_profile_paints_a_picked_color_whatever_the_switch_says(
+        self, qtbot: Any
+    ) -> None:
+        """The classic lists always drew a color the user picked; the
+        switch that hides it belongs to the Modern UI alone."""
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row(profile_format=CLASSIC_PROFILE)
+        item = _item_with_a_picked_color()
+
+        row.repolish(item)
+
+        assert row.styleSheet() == f"color: {PICKED};"
+        assert row.main_label.objectName() == "ListItemLabelCustomColor"
+
+    def test_a_settings_object_that_names_no_profile_is_read_as_the_classic_one(
+        self, qtbot: Any
+    ) -> None:
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row()
+
+        row.repolish(_item_with_a_picked_color())
+
+        assert row.styleSheet() == f"color: {PICKED};"
+
+    def test_the_modern_ui_keeps_a_picked_color_hidden_through_its_own_repolish(
+        self, qtbot: Any
+    ) -> None:
+        """A note saved or a warning toggled repaints a row by RimSort's
+        own code: the color the user picked stays hidden there too, and
+        the row wears the color the Modern UI gave it."""
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row(profile_format=MODERN_PROFILE)
+        item = _item_with_a_picked_color()
+
+        row.repolish(item)
+
+        assert row.styleSheet() == f"color: {CATEGORY};"
+        assert PICKED not in row.styleSheet()
+
+    def test_the_modern_ui_paints_a_picked_color_once_the_switch_is_on(
+        self, qtbot: Any
+    ) -> None:
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row(
+            profile_format=MODERN_PROFILE, modern_ui_classic_color_visibility=True
+        )
+        item = _item_with_a_picked_color()
+
+        row.repolish(item)
+        assert row.styleSheet() == f"color: {PICKED};"
+
+        row.handle_mod_color_change(item)
+
+        assert row.styleSheet() == f"color: {PICKED};"
+
+    def test_a_hidden_color_leaves_the_row_plain_before_the_modern_ui_painted_it(
+        self, qtbot: Any
+    ) -> None:
+        """A mod in the inactive list wears no row color from the Modern
+        UI: with its picked color hidden there is nothing to paint."""
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row(profile_format=MODERN_PROFILE)
+        item = _item_with_a_picked_color()
+        data = item.data(Qt.ItemDataRole.UserRole)
+        data.mod_color_plain = None
+        data.mod_color_row = None
+
+        row.repolish(item)
+
+        assert row.main_label.objectName() == "ListItemLabel"
+        assert row.styleSheet() == ""
+
+    def test_a_hidden_color_leaves_the_symbol_its_row_s_plain_color(
+        self, qtbot: Any
+    ) -> None:
+        """Under Colored Symbols a symbol takes the mod's color; a hidden
+        one leaves it the plain color of the row's gradient."""
+        row = _make_item_inner(qtbot, soft_warning=False)
+        row.settings = _settings_of_a_row(
+            profile_format=MODERN_PROFILE, colored_symbols=True
+        )
+        item = _item_with_a_picked_color()
+        data = item.data(Qt.ItemDataRole.UserRole)
+        data.mod_symbol = "glyph:star"
+        data.mod_color_row = QColor(255, 255, 255, 0)
+
+        row.handle_mod_color_change(item)
+
+        assert row.styleSheet() == ""
+        assert row.mod_color == QColor(CATEGORY)
+
+    def test_the_list_says_when_it_makes_a_row_s_widget(self, qtbot: Any) -> None:
+        """A list makes a row's widget when the row comes into view; it
+        says so, with the item, so a profile that paints rows its own way
+        can paint that one."""
+        path = "/mods/a"
+        widget = _make_active_mod_list(
+            qtbot, {path: _make_mod("Alpha", path, "mod.a")}, [path]
+        )
+        widget.show_tags = False
+        widget.show_translation_status = False
+        widget.settings = _settings_of_a_row()
+        item = widget.item(0)
+        assert item is not None
+        data = item.data(Qt.ItemDataRole.UserRole)
+        data.filtered = False
+        data.invalid = False
+        data.mismatch = False
+        data.mod_color = None
+        data.mod_tags = []
+        data.mod_symbol = None
+        data.list_type = "Active"
+        said: list[CustomListWidgetItem] = []
+        widget.widget_made.connect(said.append)
+
+        widget.create_widget_for_item(item)
+
+        assert said == [item]
+        assert isinstance(widget.itemWidget(item), ModListItemInner)
+
+
 def test_soft_warning_not_applied_when_load_order_warning_present(qtbot: Any) -> None:
     mod_a = _make_mod("Alpha", "/mods/a", "mod.a")
     mod_b = _make_mod("Beta", "/mods/b", "mod.b")
@@ -686,19 +845,24 @@ def test_toggle_warning_menu_follows_the_selected_duplicates(
 ) -> None:
     widget = _make_duplicate_mod_list(qtbot, tmp_path)
     widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-    widget.deletion_sub_menu = QMenu()  # type: ignore[assignment]
+    deletion_menu = QMenu()
+    deletion_menu.delete_actions = []  # type: ignore[attr-defined]
+    widget.deletion_sub_menu = deletion_menu  # type: ignore[assignment]
     widget.settings.text_editor_location = ""
     widget.settings.current_instance = "Default"
     widget.settings.instances = {"Default": MagicMock(local_folder="")}
     checked: list[bool] = []
 
-    def pick_toggle_warning(menu: QMenu, *_: Any) -> QAction:
-        actions = menu.actions()
-        action = next(a for a in actions if a.text().startswith("Toggle warning"))
-        checked.append(action.isChecked())
-        return action
+    # Qt's menu call cannot be stood in for on the class, so the list uses a silent stand-in
+    class _PickToggle(QMenu):
+        def exec(self, *args: Any, **kwargs: Any) -> QAction:
+            action = next(
+                a for a in self.actions() if a.text().startswith("Toggle warning")
+            )
+            checked.append(action.isChecked())
+            return action
 
-    monkeypatch.setattr(QMenu, "exec_", pick_toggle_warning)
+    monkeypatch.setattr("app.views.mods_panel.QMenu", _PickToggle)
 
     def right_click(*rows: int) -> bool:
         widget.clearSelection()
